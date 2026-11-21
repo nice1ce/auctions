@@ -1,0 +1,12 @@
+# Зависимости, нужные приложению во время работы (и в Docker-образе).
+# Полный список с транзитивными зависимостями — requirements.lock (make lock).
+alembic==1.14.1
+bcrypt==4.2.1
+fastapi==0.165.0
+psycopg[binary]==3.3.9
+pydantic-settings==2.7.1
+sqlalchemy==2.0.37
+uvicorn[standard]==0.34.0
+# Транзитивная зависимость uvicorn, зафиксирована явно: версии < 0.16.0
+# уязвимы к request smuggling (CVE-2025-43859, CRITICAL).
+h11==0.16.0
