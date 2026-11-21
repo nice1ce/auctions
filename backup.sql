@@ -392,7 +392,7 @@ COPY public.alembic_version (version_num) FROM stdin;
 --
 
 COPY public.auctions (id, name, description, start_at, end_at, status, created_at) FROM stdin;
-1	Демо-аукцион	\N	2026-11-21 12:40:21.438862+00	2026-11-22 12:40:21.438862+00	ACTIVE	2026-11-21 12:40:21.438862+00
+1	Демо-аукцион	\N	2026-11-21 12:50:18.881284+00	2026-11-22 12:50:18.881284+00	ACTIVE	2026-11-21 12:50:18.881284+00
 \.
 
 
@@ -401,7 +401,7 @@ COPY public.auctions (id, name, description, start_at, end_at, status, created_a
 --
 
 COPY public.bids (id, lot_id, buyer_id, amount, created_at) FROM stdin;
-1	1	1	200.00	2026-11-21 12:40:21.438862+00
+1	1	1	200.00	2026-11-21 12:50:18.881284+00
 \.
 
 
@@ -410,7 +410,7 @@ COPY public.bids (id, lot_id, buyer_id, amount, created_at) FROM stdin;
 --
 
 COPY public.buyers (id, name, email, phone, created_at) FROM stdin;
-1	Демо-покупатель	b@demo	\N	2026-11-21 12:40:21.438862+00
+1	Демо-покупатель	b@demo	\N	2026-11-21 12:50:18.881284+00
 \.
 
 
@@ -419,7 +419,7 @@ COPY public.buyers (id, name, email, phone, created_at) FROM stdin;
 --
 
 COPY public.lots (id, auction_id, seller_id, name, description, starting_price, status, created_at, views_count) FROM stdin;
-1	1	1	Демо-лот	\N	100.00	AVAILABLE	2026-11-21 12:40:21.438862+00	0
+1	1	1	Демо-лот	\N	100.00	AVAILABLE	2026-11-21 12:50:18.881284+00	0
 \.
 
 
@@ -436,7 +436,7 @@ COPY public.sales (id, lot_id, buyer_id, price, sold_at) FROM stdin;
 --
 
 COPY public.sellers (id, name, email, phone, created_at) FROM stdin;
-1	Демо-продавец	s@demo	\N	2026-11-21 12:40:21.438862+00
+1	Демо-продавец	s@demo	\N	2026-11-21 12:50:18.881284+00
 \.
 
 
