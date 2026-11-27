@@ -1,0 +1,26 @@
+# Staging (Lab 6): дополняет docker-compose.yml для развёртывания на сервере.
+#
+#   * образ приложения берётся из registry (APP_IMAGE = <registry>/auctions-app:<тег>),
+#     секция build убрана — на сервере образ НЕ собирается;
+#   * pull_policy: never — образ заранее скачан scripts/deploy.sh отдельным шагом,
+#     поэтому недоступный registry или неверный тег останавливают выпуск ДО того,
+#     как будет затронуто работающее окружение;
+#   * настройки и секреты — в /srv/auctions-staging/staging.env (вне образа и
+#     вне репозитория), он подключается как .env каталога выпуска.
+services:
+  migrate:
+    build: !reset null
+    image: ${APP_IMAGE:?APP_IMAGE не задан — запускайте через scripts/deploy.sh}
+    pull_policy: never
+
+  app1:
+    image: ${APP_IMAGE:?APP_IMAGE не задан}
+    pull_policy: never
+
+  app2:
+    image: ${APP_IMAGE:?APP_IMAGE не задан}
+    pull_policy: never
+
+  nginx:
+    ports: !override
+      - "${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-8081}:8080"

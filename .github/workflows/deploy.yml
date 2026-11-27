@@ -1,0 +1,132 @@
+# Непрерывная поставка на staging (Lab 6).
+#
+#   * автоматически: после успешного CI на основной ветке (CI включает
+#     публикацию образа в GHCR) выпускается образ sha-<commit>;
+#   * вручную (Actions -> deploy-staging -> Run workflow): выпуск конкретного
+#     тега, возврат предыдущей версии или просмотр состояния.
+#
+# Задание выполняется на сервере staging (self-hosted runner с меткой staging,
+# пользователь deploy) и вызывает scripts/deploy.sh — те же команды, что
+# `make deploy` / `make deploy-rollback` на сервере.
+# Ограничения: окружение staging принимает выпуски только с основной ветки
+# (правило окружения в GitHub), одновременно идёт не больше одного выпуска
+# (concurrency + блокировка на сервере), выпуск при упавшей проверке —
+# красный, а предыдущая версия возвращается автоматически.
+
+name: deploy-staging
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Что сделать
+        type: choice
+        options: [deploy, rollback, status]
+        default: deploy
+      tag:
+        description: Тег образа для deploy (например 0.1.0-abc1234 или sha-<полный SHA>)
+        type: string
+        required: false
+      registry:
+        description: Откуда брать образ
+        type: choice
+        options: [ghcr, local]
+        default: ghcr
+
+# Конфликтующие выпуски не запускаются параллельно и не отменяют друг друга:
+# следующий ждёт окончания текущего.
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  deploy:
+    name: deploy-staging
+    # Автоматический выпуск — только после успешного CI по push в main
+    # (не по PR и не после упавшего/отменённого CI).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: [self-hosted, linux, staging]
+    timeout-minutes: 30
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_URL }}
+    env:
+      DEPLOY_ROOT: /srv/auctions-staging
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Параметры выпуска
+        id: params
+        env:
+          EVENT: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          INPUT_ACTION: ${{ inputs.action }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_REGISTRY: ${{ inputs.registry }}
+        run: |
+          if [[ "$EVENT" == workflow_run ]]; then
+            action=deploy tag="sha-$HEAD_SHA" registry=ghcr commit="$HEAD_SHA"
+          else
+            action=$INPUT_ACTION tag=$INPUT_TAG registry=$INPUT_REGISTRY commit=""
+            if [[ "$action" == deploy && -z "$tag" ]]; then
+              echo "::error::для deploy укажите тег образа"; exit 2
+            fi
+          fi
+          case "$registry" in
+            ghcr) repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/auctions-app" ;;
+            local) repo="localhost:5000/auctions-app" ;;
+          esac
+          {
+            echo "action=$action"
+            echo "tag=$tag"
+            echo "registry=$registry"
+            echo "repo=$repo"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
+          echo "### deploy-staging: $action ${tag:+\`$repo:$tag\`}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Вход в GHCR (GITHUB_TOKEN, только чтение пакетов)
+        if: steps.params.outputs.registry == 'ghcr' && steps.params.outputs.action != 'status'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Вход в локальный registry
+        if: steps.params.outputs.registry == 'local' && steps.params.outputs.action != 'status'
+        env:
+          REGISTRY_USER: ${{ vars.LOCAL_REGISTRY_USER || 'ci' }}
+          REGISTRY_PASSWORD: ${{ secrets.LOCAL_REGISTRY_PASSWORD }}
+        run: printf '%s' "$REGISTRY_PASSWORD" | docker login localhost:5000 -u "$REGISTRY_USER" --password-stdin
+
+      - name: make deploy / deploy-rollback / deploy-status
+        env:
+          ACTION: ${{ steps.params.outputs.action }}
+          TAG: ${{ steps.params.outputs.tag }}
+          IMAGE_REPO: ${{ steps.params.outputs.repo }}
+          EXPECTED_COMMIT: ${{ steps.params.outputs.commit }}
+        run: |
+          case "$ACTION" in
+            deploy) make deploy TAG="$TAG" ;;
+            rollback) make deploy-rollback ;;
+            status) make deploy-status ;;
+          esac
+
+      - name: Выход из registry
+        if: always()
+        run: |
+          docker logout ghcr.io >/dev/null 2>&1 || true
+          docker logout localhost:5000 >/dev/null 2>&1 || true

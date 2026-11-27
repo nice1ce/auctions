@@ -1,0 +1,48 @@
+name: setup-project
+description: Запускает DinD для одной задачи CI и готовит .env и окружение Python.
+
+inputs:
+  db-password:
+    description: Пароль тестового PostgreSQL из Actions Secrets.
+    default: ""
+  app-version:
+    description: Версия образа приложения для этой задачи.
+    default: ""
+  install:
+    description: Установить зависимости разработки через make setup.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Кэш пакетов Python
+      if: inputs.install == 'true'
+      uses: actions/cache@v4
+      with:
+        path: .ci-cache/pip
+        key: pip-dind-${{ runner.arch }}-${{ hashFiles('requirements*.txt', 'requirements.lock') }}
+
+    - name: Запустить Docker-in-Docker
+      shell: bash
+      run: bash scripts/ci_dind.sh start
+
+    - name: Подготовить .env внутри DinD
+      shell: bash
+      env:
+        CI_DB_PASSWORD: ${{ inputs.db-password }}
+        APP_VERSION_INPUT: ${{ inputs.app-version }}
+      run: |
+        bash scripts/ci_dind.sh run bash -euc '
+          cp .env.example .env
+          export CI_DB_PASSWORD="${CI_DB_PASSWORD:-$(openssl rand -hex 24)}"
+          args=(--from-env CI_DB_PASSWORD)
+          if [[ -n "${APP_VERSION_INPUT:-}" ]]; then
+            args+=(--app-version "$APP_VERSION_INPUT")
+          fi
+          python3 scripts/set_db_password.py "${args[@]}"
+        '
+
+    - name: make setup внутри DinD
+      if: inputs.install == 'true'
+      shell: bash
+      run: bash scripts/ci_dind.sh run make setup

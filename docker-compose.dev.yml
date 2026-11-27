@@ -1,0 +1,12 @@
+# Окружение разработки. make up запускает только PostgreSQL.
+# Публикация порта работает через обычную сеть и ограничена loopback.
+# Базовый docker-compose.yml сохраняет изолированную сеть контейнерного стенда.
+services:
+  db:
+    networks: !override [development_db]
+    ports:
+      - "127.0.0.1:5432:5432"
+
+networks:
+  development_db:
+    driver: bridge

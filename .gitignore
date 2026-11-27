@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.env
+backup.sql
+backups/
+.idea/
+.vscode/
+*.log
+
+reports/
+
+# Кэш проверок Docker-in-Docker
+.ci-cache/
+.ci-state/
+.DS_Store

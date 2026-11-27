@@ -1,0 +1,11 @@
+# Окружение разработчика (make setup): рантайм + инструменты проверок.
+-r requirements-runtime.txt
+-c requirements.lock
+
+bandit==1.7.7
+black==26.10.1
+httpx==0.28.1
+pip-audit==2.10.1
+pytest==9.2.0
+pytest-cov==7.0.0
+ruff==0.9.4

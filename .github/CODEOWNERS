@@ -1,0 +1,36 @@
+# Владельцы критических файлов приёмки (Lab 5, п. 13–14).
+#
+# Изменение любого файла ниже требует одобрения владельца кода: это
+# обязательное правило набора правил main-protection (.github/rulesets/main.json,
+# require_code_owner_review). Автор PR не может одобрить свой PR сам, поэтому
+# изменение критического файла всегда проверяет второй участник.
+# Порядок важен: действует последнее совпавшее правило.
+
+# Тесты и их конфигурация
+/tests/                         @nice1ce @the1RRK
+/pyproject.toml                 @nice1ce @the1RRK
+
+# Команды проверок и скрипты политик
+/Makefile                       @nice1ce @the1RRK
+/scripts/                       @nice1ce @the1RRK
+
+# Pipeline, страж, правила ветки и сам этот файл
+/.github/                       @nice1ce @the1RRK
+
+# Безопасность: исключения уязвимостей и поиска секретов
+/security/                      @nice1ce @the1RRK
+/.gitleaks.toml                 @nice1ce @the1RRK
+
+# Контейнерное окружение и зависимости
+/Dockerfile                     @nice1ce @the1RRK
+/.dockerignore                  @nice1ce @the1RRK
+/docker-compose.yml             @nice1ce @the1RRK
+/nginx/                         @nice1ce @the1RRK
+/deploy/                        @nice1ce @the1RRK
+/requirements.txt               @nice1ce @the1RRK
+/requirements-runtime.txt       @nice1ce @the1RRK
+/requirements.lock              @nice1ce @the1RRK
+
+# Миграции схемы БД и правила участия
+/alembic/versions/              @nice1ce @the1RRK
+/CONTRIBUTING.md                @nice1ce @the1RRK

@@ -1,0 +1,407 @@
+# Проверки CI выполняются в контейнере вложенного Docker daemon.
+# На GitHub-hosted runner остаются checkout, кэш и передача артефактов.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.meta.outputs.sha }}
+      version: ${{ steps.meta.outputs.version }}
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Версия и тег из проверяемого commit SHA
+        id: meta
+        run: |
+          base=$(sed -n 's/^APP_VERSION=//p' .env.example)
+          version="${base}-${GITHUB_SHA::7}"
+          {
+            echo "sha=$GITHUB_SHA"
+            echo "version=$version"
+            echo "image=auctions-app:$version"
+          } >> "$GITHUB_OUTPUT"
+
+  style:
+    name: style
+    needs: [prepare]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+        with:
+          db-password: ${{ secrets.CI_DB_PASSWORD }}
+      - name: Политика проекта
+        run: bash scripts/ci_dind.sh run make policy
+      - name: Ruff
+        if: success() || failure()
+        run: bash scripts/ci_dind.sh run make lint
+      - name: Black
+        if: success() || failure()
+        run: bash scripts/ci_dind.sh run make format-check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-style
+          if-no-files-found: ignore
+          path: |
+            reports/ruff.xml
+            reports/black.diff
+      - name: Остановить DinD
+        if: always()
+        run: bash scripts/ci_dind.sh stop
+
+  tests:
+    name: tests
+    needs: [prepare, style]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+        with:
+          db-password: ${{ secrets.CI_DB_PASSWORD }}
+      - name: Поднять тестовый PostgreSQL
+        run: bash scripts/ci_dind.sh run make up db-wait
+      - name: Тесты на отдельной БД
+        run: bash scripts/ci_dind.sh run make test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-tests
+          if-no-files-found: ignore
+          path: |
+            reports/junit.xml
+            reports/coverage.xml
+            reports/htmlcov/
+      - name: Остановить DinD
+        if: always()
+        run: bash scripts/ci_dind.sh stop
+
+  migrations:
+    name: migrations
+    needs: [prepare, style]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+        with:
+          db-password: ${{ secrets.CI_DB_PASSWORD }}
+      - name: Поднять тестовый PostgreSQL
+        run: bash scripts/ci_dind.sh run make up db-wait
+      - name: Миграции на чистой и существующей БД
+        run: |
+          bash scripts/ci_dind.sh run make db-reset
+          bash scripts/ci_dind.sh run make migrate-check
+      - name: Полный цикл upgrade/downgrade
+        run: |
+          mkdir -p reports
+          bash scripts/ci_dind.sh run make migrate-roundtrip 2>&1 | tee reports/migrations.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-migrations
+          if-no-files-found: ignore
+          path: |
+            reports/migrations.log
+      - name: Остановить DinD
+        if: always()
+        run: bash scripts/ci_dind.sh stop
+
+  backup:
+    name: backup
+    needs: [prepare, style]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+        with:
+          db-password: ${{ secrets.CI_DB_PASSWORD }}
+      - name: Поднять PostgreSQL и мигрировать БД
+        run: |
+          bash scripts/ci_dind.sh run make up db-wait
+          bash scripts/ci_dind.sh run make migrate
+      - name: Резервная копия и восстановление
+        run: |
+          mkdir -p reports
+          bash scripts/ci_dind.sh run make backup-check 2>&1 | tee reports/backup-check.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-backup
+          if-no-files-found: ignore
+          path: |
+            reports/backup-check.log
+      - name: Остановить DinD
+        if: always()
+        run: bash scripts/ci_dind.sh stop
+
+  security:
+    name: security
+    needs: [prepare, style]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-project
+        with:
+          db-password: ${{ secrets.CI_DB_PASSWORD }}
+      - name: SAST
+        run: bash scripts/ci_dind.sh run make sast
+      - name: Проверка истории на секреты
+        if: success() || failure()
+        run: bash scripts/ci_dind.sh run make secrets-scan
+      - name: Аудит зависимостей
+        if: success() || failure()
+        run: bash scripts/ci_dind.sh run make deps-audit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-security
+          if-no-files-found: ignore
+          path: |
+            reports/bandit.json
+            reports/gitleaks.sarif
+            reports/pip-audit-*.json
+            reports/deps-audit.md
+      - name: Остановить DinD
+        if: always()
+        run: bash scripts/ci_dind.sh stop
+
+  build:
+    name: build
+    needs: [prepare, style]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      GIT_SHA: ${{ needs.prepare.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+        with:
+          db-password: ${{ secrets.CI_DB_PASSWORD }}
+          install: "false"
+      - name: Кэш сборки приложения
+        uses: actions/cache@v4
+        with:
+          path: .ci-cache/buildx
+          key: buildx-dind-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: buildx-dind-${{ runner.arch }}-
+      - name: Собрать и сохранить образ
+        run: |
+          bash scripts/ci_dind.sh run bash -euc '
+            mkdir -p .ci-cache
+            docker buildx create --use --name auctions-ci-builder --driver docker-container
+            docker buildx build --load \
+              --cache-from type=local,src=.ci-cache/buildx \
+              --cache-to type=local,dest=.ci-cache/buildx-new,mode=max \
+              --build-arg "APP_VERSION=${IMAGE##*:}" \
+              --build-arg "GIT_SHA=$GIT_SHA" \
+              --label "org.opencontainers.image.revision=$GIT_SHA" \
+              --tag "$IMAGE" .
+            rm -rf .ci-cache/buildx
+            mv .ci-cache/buildx-new .ci-cache/buildx
+            docker save --output "$RUNNER_TEMP/image.tar" "$IMAGE"
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          compression-level: 1
+      - name: Остановить DinD
+        if: always()
+        run: bash scripts/ci_dind.sh stop
+
+  image-scan:
+    name: image-scan
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      GIT_SHA: ${{ needs.prepare.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+        with:
+          db-password: ${{ secrets.CI_DB_PASSWORD }}
+          install: "false"
+      - uses: actions/download-artifact@v4
+        with:
+          name: image
+          path: ${{ runner.temp }}
+      - run: bash scripts/ci_dind.sh run docker load --input "$RUNNER_TEMP/image.tar"
+      - name: Дата обновления базы Trivy
+        id: trivy-date
+        run: echo "day=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: .ci-cache/trivy
+          key: trivy-dind-${{ runner.arch }}-${{ steps.trivy-date.outputs.day }}
+          restore-keys: trivy-dind-${{ runner.arch }}-
+      - name: Анализ ровно того образа, который пойдёт в registry
+        run: bash scripts/ci_dind.sh run make image-scan IMAGE="$IMAGE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-image-scan
+          if-no-files-found: ignore
+          path: |
+            reports/trivy-image.json
+            reports/image-scan.md
+      - name: Остановить DinD
+        if: always()
+        run: bash scripts/ci_dind.sh stop
+
+  container:
+    name: container
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CONTAINER_CHECK_FLAGS: --no-build
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+        with:
+          db-password: ${{ secrets.CI_DB_PASSWORD }}
+          app-version: ${{ needs.prepare.outputs.version }}
+          install: "false"
+      - uses: actions/download-artifact@v4
+        with:
+          name: image
+          path: ${{ runner.temp }}
+      - run: bash scripts/ci_dind.sh run docker load --input "$RUNNER_TEMP/image.tar"
+      - name: Проверить Dockerfile, Compose и образ
+        run: bash scripts/ci_dind.sh run make container-check
+      - name: Проверить конфигурацию, образ и работу стенда
+        run: |
+          mkdir -p reports
+          bash scripts/ci_dind.sh run make container-up 2>&1 | tee reports/container-up.log
+      - name: SIGTERM и балансировка
+        run: |
+          bash scripts/ci_dind.sh run make container-stop-check
+          bash scripts/ci_dind.sh run make container-lb-check
+      - name: Данные после пересоздания и обновления образа
+        env:
+          CONTAINER_CHECK_FLAGS: ""
+        run: bash scripts/ci_dind.sh run make container-persistence-check
+      - name: Восстановление БД в новый том
+        run: bash scripts/ci_dind.sh run make container-restore-check
+      - name: Журнал стенда
+        if: always()
+        run: |
+          mkdir -p reports
+          bash scripts/ci_dind.sh run docker compose logs --no-color > reports/compose.log
+      - name: Остановить стенд
+        if: always()
+        run: bash scripts/ci_dind.sh run make container-down
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reports-container
+          if-no-files-found: ignore
+          path: |
+            reports/container-up.log
+            reports/compose.log
+      - name: Остановить DinD
+        if: always()
+        run: bash scripts/ci_dind.sh stop
+
+  publish:
+    name: publish
+    needs: [prepare, style, tests, migrations, backup, security, build, image-scan, container]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ${{ needs.prepare.outputs.image }}
+      GIT_SHA: ${{ needs.prepare.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-project
+        with:
+          db-password: ${{ secrets.CI_DB_PASSWORD }}
+          install: "false"
+      - uses: actions/download-artifact@v4
+        with:
+          name: image
+          path: ${{ runner.temp }}
+      - run: bash scripts/ci_dind.sh run docker load --input "$RUNNER_TEMP/image.tar"
+      - name: Учебный registry и теги образа
+        env:
+          REGISTRY_USER: ${{ vars.LOCAL_REGISTRY_USER || 'ci' }}
+          REGISTRY_PASSWORD: ${{ secrets.LOCAL_REGISTRY_PASSWORD }}
+        run: |
+          bash scripts/ci_dind.sh run bash -euc '
+            export REGISTRY_PASSWORD="${REGISTRY_PASSWORD:-$(openssl rand -hex 24)}"
+            make registry-up
+            make image-publish IMAGE="$IMAGE"
+          '
+      - name: Публикация в GHCR из main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          bash scripts/ci_dind.sh run bash -euc '
+            printf "%s" "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            owner=${GITHUB_REPOSITORY%%/*}
+            target="ghcr.io/${owner,,}/auctions-app"
+            for tag in "${IMAGE##*:}" "sha-$GIT_SHA"; do
+              docker tag "$IMAGE" "$target:$tag"
+              docker push "$target:$tag"
+              echo "- $target:$tag" >> "$GITHUB_STEP_SUMMARY"
+            done
+          '
+      - name: Остановить DinD
+        if: always()
+        run: bash scripts/ci_dind.sh stop
